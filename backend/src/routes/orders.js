@@ -1,0 +1,123 @@
+const router = require('express').Router();
+const db = require('../db');
+const { asNumber, money, makeOrderNumber, refreshPaymentStatus } = require('../utils');
+
+function getOrder(orderId) {
+  const order = db.prepare(`
+    SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+           u.name AS created_by_name,
+           COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.id), 0) AS amount_paid
+    FROM orders o JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN users u ON u.id = o.created_by
+    WHERE o.id = ?
+  `).get(orderId);
+  if (!order) return null;
+  order.balance = money(Math.max(0, order.total - order.amount_paid));
+  order.items = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(orderId);
+  order.payments = db.prepare(`SELECT p.*, u.name AS received_by_name FROM payments p LEFT JOIN users u ON u.id = p.received_by WHERE p.order_id = ? ORDER BY p.id DESC`).all(orderId);
+  return order;
+}
+
+router.get('/', (req, res) => {
+  const search = `%${String(req.query.search || '').trim()}%`;
+  const status = String(req.query.status || '').trim();
+  const allowed = ['received', 'washing', 'drying', 'ready', 'picked_up', 'cancelled'];
+  const statusFilter = allowed.includes(status) ? status : null;
+  const orders = db.prepare(`
+    SELECT o.id, o.order_number, o.status, o.payment_status, o.total, o.due_at, o.created_at,
+      c.name AS customer_name, c.phone AS customer_phone,
+      COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.id), 0) AS amount_paid
+    FROM orders o JOIN customers c ON c.id = o.customer_id
+    WHERE (o.order_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)
+      AND (? IS NULL OR o.status = ?)
+    ORDER BY o.id DESC LIMIT 250
+  `).all(search, search, search, statusFilter, statusFilter).map(order => ({ ...order, balance: money(Math.max(0, order.total - order.amount_paid)) }));
+  res.json({ orders });
+});
+
+router.post('/', (req, res) => {
+  const customerId = Number(req.body.customer_id);
+  const customer = db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId);
+  if (!customer) return res.status(400).json({ error: 'Select a valid customer.' });
+  if (!Array.isArray(req.body.items) || req.body.items.length === 0) return res.status(400).json({ error: 'Add at least one service to the order.' });
+
+  const preparedItems = [];
+  let subtotal = 0;
+  try {
+    for (const item of req.body.items) {
+      const serviceId = Number(item.service_id);
+      const service = db.prepare('SELECT * FROM services WHERE id = ? AND active = 1').get(serviceId);
+      if (!service) throw new Error('One of the selected services is unavailable. Refresh the page and try again.');
+      const quantity = asNumber(item.quantity, 'Quantity', { min: 0.01, max: 100000 });
+      const lineTotal = money(quantity * service.price);
+      subtotal += lineTotal;
+      preparedItems.push({ service, quantity, lineTotal });
+    }
+    subtotal = money(subtotal);
+    const discount = asNumber(req.body.discount ?? 0, 'Discount', { min: 0, max: subtotal });
+    const total = money(subtotal - discount);
+    const notes = String(req.body.notes || '').trim();
+    const dueAt = req.body.due_at ? String(req.body.due_at) : null;
+    if (dueAt && !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(dueAt)) throw new Error('Due date must use YYYY-MM-DD or YYYY-MM-DDTHH:MM format.');
+
+    const createOrder = db.transaction(() => {
+      const insert = db.prepare(`INSERT INTO orders (order_number, customer_id, subtotal, discount, total, notes, due_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      const result = insert.run(`TEMP-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, customerId, subtotal, discount, total, notes || null, dueAt, req.user.id);
+      const id = Number(result.lastInsertRowid);
+      const orderNumber = makeOrderNumber(id);
+      db.prepare('UPDATE orders SET order_number = ? WHERE id = ?').run(orderNumber, id);
+      const insertItem = db.prepare(`INSERT INTO order_items (order_id, service_id, service_name, unit, quantity, unit_price, line_total)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      for (const item of preparedItems) insertItem.run(id, item.service.id, item.service.name, item.service.unit, item.quantity, item.service.price, item.lineTotal);
+      return id;
+    });
+    const orderId = createOrder();
+    res.status(201).json({ order: getOrder(orderId) });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Could not create the order.' });
+  }
+});
+
+router.get('/:id', (req, res) => {
+  const order = getOrder(Number(req.params.id));
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  res.json({ order });
+});
+
+router.patch('/:id/status', (req, res) => {
+  const id = Number(req.params.id);
+  const order = db.prepare('SELECT id, status FROM orders WHERE id = ?').get(id);
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  const valid = ['received', 'washing', 'drying', 'ready', 'picked_up', 'cancelled'];
+  const status = String(req.body.status || '');
+  if (!valid.includes(status)) return res.status(400).json({ error: 'Invalid order status.' });
+  if (status === 'cancelled') {
+    const payments = db.prepare('SELECT COUNT(*) AS count FROM payments WHERE order_id = ?').get(id).count;
+    if (payments > 0) return res.status(400).json({ error: 'This order has recorded payments. Handle the payment or refund before cancelling it.' });
+  }
+  db.prepare("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+  res.json({ order: getOrder(id) });
+});
+
+router.post('/:id/payments', (req, res) => {
+  const id = Number(req.params.id);
+  const order = db.prepare('SELECT id, total, status FROM orders WHERE id = ?').get(id);
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  if (order.status === 'cancelled') return res.status(400).json({ error: 'Payments cannot be added to a cancelled order.' });
+  let amount;
+  try { amount = money(asNumber(req.body.amount, 'Payment amount', { min: 0.01 })); } catch (error) { return res.status(400).json({ error: error.message }); }
+  const paymentMethod = String(req.body.method || 'cash');
+  const methods = ['cash', 'gcash', 'bank_transfer', 'card', 'other'];
+  if (!methods.includes(paymentMethod)) return res.status(400).json({ error: 'Select a valid payment method.' });
+  const paidBefore = db.prepare('SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE order_id = ?').get(id).paid;
+  const balance = money(order.total - paidBefore);
+  if (amount > balance + 0.001) return res.status(400).json({ error: `Payment exceeds the remaining balance of ${balance.toFixed(2)}.` });
+  const reference = String(req.body.reference || '').trim();
+  db.prepare('INSERT INTO payments (order_id, amount, method, reference, received_by) VALUES (?, ?, ?, ?, ?)')
+    .run(id, amount, paymentMethod, reference || null, req.user.id);
+  const paymentSummary = refreshPaymentStatus(db, id);
+  res.status(201).json({ order: getOrder(id), payment_summary: paymentSummary });
+});
+
+module.exports = router;

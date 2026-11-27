@@ -1,0 +1,108 @@
+const Database = require('better-sqlite3');
+const bcrypt = require('bcryptjs');
+const path = require('node:path');
+const fs = require('node:fs');
+require('dotenv').config();
+
+const dataDir = path.join(__dirname, '..', 'data');
+fs.mkdirSync(dataDir, { recursive: true });
+const db = new Database(path.join(dataDir, 'laundry.sqlite'));
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'staff' CHECK(role IN ('admin', 'staff')),
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  phone TEXT,
+  email TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
+CREATE TABLE IF NOT EXISTS services (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT,
+  price REAL NOT NULL CHECK(price >= 0),
+  unit TEXT NOT NULL CHECK(unit IN ('kg', 'load', 'piece')),
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_number TEXT NOT NULL UNIQUE,
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received','washing','drying','ready','picked_up','cancelled')),
+  payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','partial','paid')),
+  subtotal REAL NOT NULL DEFAULT 0,
+  discount REAL NOT NULL DEFAULT 0,
+  total REAL NOT NULL DEFAULT 0,
+  notes TEXT,
+  due_at TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
+CREATE TABLE IF NOT EXISTS order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  service_id INTEGER NOT NULL REFERENCES services(id),
+  service_name TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK(quantity > 0),
+  unit_price REAL NOT NULL CHECK(unit_price >= 0),
+  line_total REAL NOT NULL CHECK(line_total >= 0)
+);
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount REAL NOT NULL CHECK(amount > 0),
+  method TEXT NOT NULL CHECK(method IN ('cash','gcash','bank_transfer','card','other')),
+  reference TEXT,
+  received_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`);
+
+const seedAdmin = db.prepare('SELECT id FROM users WHERE email = ?').get(process.env.ADMIN_EMAIL || 'admin@laundry.local');
+if (!seedAdmin) {
+  const password = process.env.ADMIN_PASSWORD || 'ChangeMe123!';
+  const hash = bcrypt.hashSync(password, 12);
+  db.prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)')
+    .run(process.env.ADMIN_NAME || 'Shop Administrator', process.env.ADMIN_EMAIL || 'admin@laundry.local', hash, 'admin');
+  console.log(`Initial admin created: ${process.env.ADMIN_EMAIL || 'admin@laundry.local'}`);
+  if (!process.env.ADMIN_PASSWORD) console.log('Temporary password: ChangeMe123! (change it before real use)');
+}
+
+const settingInsert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+settingInsert.run('business_name', process.env.BUSINESS_NAME || 'My Laundry Shop');
+settingInsert.run('currency', process.env.CURRENCY || 'PHP');
+
+const serviceCount = db.prepare('SELECT COUNT(*) AS count FROM services').get().count;
+if (serviceCount === 0) {
+  const insert = db.prepare('INSERT INTO services (name, description, price, unit) VALUES (?, ?, ?, ?)');
+  const seed = db.transaction(() => {
+    insert.run('Wash & Dry', 'Standard wash and dry service', 45, 'kg');
+    insert.run('Wash, Dry & Fold', 'Wash, dry, and fold clothes', 60, 'kg');
+    insert.run('Comforter', 'Wash one comforter', 150, 'piece');
+  });
+  seed();
+}
+
+module.exports = db;
