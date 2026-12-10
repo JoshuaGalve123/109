@@ -3,11 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nuxt dev --host 0.0.0.0",
-    "build": "nuxt build",
+    "dev": "node init && nuxt dev --host 0.0.0.0",
+    "build": "node init && nuxt build",
     "preview": "nuxt preview --host 0.0.0.0"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "nuxt": "^3.17.5",
     "vue": "^3.5.17"

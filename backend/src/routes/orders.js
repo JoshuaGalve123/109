@@ -22,7 +22,7 @@ function getOrder(orderId) {
 router.get('/', (req, res) => {
   const search = `%${String(req.query.search || '').trim()}%`;
   const status = String(req.query.status || '').trim();
-  const allowed = ['received', 'washing', 'drying', 'ready', 'picked_up', 'cancelled'];
+  const allowed = ['received', 'washing', 'ready', 'picked_up', 'cancelled'];
   const statusFilter = allowed.includes(status) ? status : null;
   const orders = db.prepare(`
     SELECT o.id, o.order_number, o.status, o.payment_status, o.total, o.due_at, o.created_at,
@@ -49,7 +49,11 @@ router.post('/', (req, res) => {
       const serviceId = Number(item.service_id);
       const service = db.prepare('SELECT * FROM services WHERE id = ? AND active = 1').get(serviceId);
       if (!service) throw new Error('One of the selected services is unavailable. Refresh the page and try again.');
-      const quantity = asNumber(item.quantity, 'Quantity', { min: 0.01, max: 100000 });
+      const quantity = asNumber(item.quantity, 'Quantity', { min: 1, max: 100000 });
+
+        if (service.unit === 'load' && !Number.isInteger(quantity)) {
+        throw new Error('Load quantity must be a whole number.');
+}
       const lineTotal = money(quantity * service.price);
       subtotal += lineTotal;
       preparedItems.push({ service, quantity, lineTotal });
@@ -90,7 +94,7 @@ router.patch('/:id/status', (req, res) => {
   const id = Number(req.params.id);
   const order = db.prepare('SELECT id, status FROM orders WHERE id = ?').get(id);
   if (!order) return res.status(404).json({ error: 'Order not found.' });
-  const valid = ['received', 'washing', 'drying', 'ready', 'picked_up', 'cancelled'];
+  const valid = ['received', 'washing', 'ready', 'picked_up', 'cancelled'];
   const status = String(req.body.status || '');
   if (!valid.includes(status)) return res.status(400).json({ error: 'Invalid order status.' });
   if (status === 'cancelled') {
@@ -107,13 +111,28 @@ router.post('/:id/payments', (req, res) => {
   if (!order) return res.status(404).json({ error: 'Order not found.' });
   if (order.status === 'cancelled') return res.status(400).json({ error: 'Payments cannot be added to a cancelled order.' });
   let amount;
-  try { amount = money(asNumber(req.body.amount, 'Payment amount', { min: 0.01 })); } catch (error) { return res.status(400).json({ error: error.message }); }
+try {
+  amount = asNumber(req.body.amount, 'Payment amount', { min: 1 });
+
+  if (!Number.isInteger(amount)) {
+    throw new Error('Payment amount must be a whole number.');
+  }
+
+  amount = money(amount);
+} catch (error) {
+  return res.status(400).json({ error: error.message });
+}
   const paymentMethod = String(req.body.method || 'cash');
-  const methods = ['cash', 'gcash', 'bank_transfer', 'card', 'other'];
+  const methods = ['cash', 'gcash'];
   if (!methods.includes(paymentMethod)) return res.status(400).json({ error: 'Select a valid payment method.' });
   const paidBefore = db.prepare('SELECT COALESCE(SUM(amount), 0) AS paid FROM payments WHERE order_id = ?').get(id).paid;
   const balance = money(order.total - paidBefore);
-  if (amount > balance + 0.001) return res.status(400).json({ error: `Payment exceeds the remaining balance of ${balance.toFixed(2)}.` });
+
+if (Math.abs(amount - balance) > 0.001) {
+  return res.status(400).json({
+    error: `Full payment is required. Remaining balance: ${balance.toFixed(2)}.`
+  });
+}
   const reference = String(req.body.reference || '').trim();
   db.prepare('INSERT INTO payments (order_id, amount, method, reference, received_by) VALUES (?, ?, ?, ?, ?)')
     .run(id, amount, paymentMethod, reference || null, req.user.id);
