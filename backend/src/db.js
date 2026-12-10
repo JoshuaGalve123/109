@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_number TEXT NOT NULL UNIQUE,
   customer_id INTEGER NOT NULL REFERENCES customers(id),
-  status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received','washing','drying','ready','picked_up','cancelled')),
+  status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received','washing','ready','picked_up','cancelled')),
   payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','partial','paid')),
   subtotal REAL NOT NULL DEFAULT 0,
   discount REAL NOT NULL DEFAULT 0,
@@ -104,7 +104,6 @@ if (!seedAdmin) {
 
 const settingInsert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
 settingInsert.run('business_name', process.env.BUSINESS_NAME || 'My Laundry Shop');
-settingInsert.run('currency', process.env.CURRENCY || 'PHP');
 
 const serviceCount = db.prepare('SELECT COUNT(*) AS count FROM services').get().count;
 if (serviceCount === 0) {

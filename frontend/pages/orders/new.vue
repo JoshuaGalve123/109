@@ -1,3 +1,4 @@
+
 <script setup lang="ts">
 const { api } = useApi()
 const customers = ref<any[]>([])
@@ -5,6 +6,9 @@ const services = ref<any[]>([])
 const busy = ref(false)
 const error = ref('')
 const customerId = ref<number | ''>('')
+const showCustomerForm = ref(false)
+const customerBusy = ref(false)
+const newCustomer = ref({ name: '', phone: '', email: '', notes: '' })
 const discount = ref(0)
 const notes = ref('')
 const dueAt = ref('')
@@ -25,6 +29,19 @@ onMounted(async () => {
 })
 function addItem() { items.value.push({ service_id: '', quantity: 1 }) }
 function removeItem(index: number) { if (items.value.length > 1) items.value.splice(index, 1) }
+async function addCustomer() {
+  error.value = ''
+  if (newCustomer.value.name.trim().length < 2) { error.value = 'Customer name must be at least 2 characters.'; return }
+  customerBusy.value = true
+  try {
+    const result = await api<{ customer: any }>('/customers', { method: 'POST', body: newCustomer.value })
+    customers.value.unshift(result.customer)
+    customerId.value = result.customer.id
+    newCustomer.value = { name: '', phone: '', email: '', notes: '' }
+    showCustomerForm.value = false
+  } catch (err: any) { error.value = err?.data?.error || 'Could not add customer.' }
+  finally { customerBusy.value = false }
+}
 async function submit() {
   error.value = ''
   if (!customerId.value) { error.value = 'Choose a customer first.'; return }
@@ -45,11 +62,33 @@ async function submit() {
   <div v-if="error" class="alert alert-error">{{ error }}</div>
   <div class="detail-grid">
     <section class="form-card"><h2 class="form-section-title">Order details</h2><form @submit.prevent="submit">
-      <div class="field" style="margin-bottom:17px"><label>Customer *</label><select v-model="customerId" class="select" required><option value="" disabled>Select customer</option><option v-for="customer in customers" :key="customer.id" :value="customer.id">{{ customer.name }} {{ customer.phone ? `— ${customer.phone}` : '' }}</option></select><div class="muted" style="font-size:10px;margin-top:5px">Need a new customer? <NuxtLink to="/customers" style="color:var(--green);font-weight:700">Add one here</NuxtLink>, then return to this order.</div></div>
+      <div class="field" style="margin-bottom:17px">
+        <label>Customer *</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select v-model="customerId" class="select" required style="flex:1">
+            <option value="" disabled>Select customer</option>
+            <option v-for="customer in customers" :key="customer.id" :value="customer.id">{{ customer.name }} {{ customer.phone ? `— ${customer.phone}` : '' }}</option>
+          </select>
+          <button type="button" class="button button-secondary button-small" @click="showCustomerForm = !showCustomerForm">＋ Add New</button>
+        </div>
+        <div v-if="showCustomerForm" class="panel" style="margin-top:12px;padding:14px">
+          <h3 class="form-section-title">New customer</h3>
+          <div class="field"><label>Name *</label><input v-model="newCustomer.name" class="input" required minlength="2" placeholder="Customer name"></div>
+          <div class="field" style="margin-top:10px"><label>Phone (optional)</label><input v-model="newCustomer.phone" class="input" placeholder="Phone number"></div>
+          <div class="field" style="margin-top:10px"><label>Email (optional)</label><input v-model="newCustomer.email" class="input" type="email" placeholder="Email address"></div>
+          <div class="field" style="margin-top:10px"><label>Notes (optional)</label><textarea v-model="newCustomer.notes" class="textarea" placeholder="Customer notes"></textarea></div>
+          <div class="form-actions">
+            <button type="button" class="button button-secondary" @click="showCustomerForm = false">Cancel</button>
+            <button type="button" class="button button-primary" :disabled="customerBusy" @click="addCustomer">{{ customerBusy ? 'Saving…' : 'Save Customer' }}</button>
+          </div>
+        </div>
+      </div>
       <div class="panel-head"><h3 class="form-section-title" style="margin:0">Services</h3><button type="button" class="button button-secondary button-small" @click="addItem">＋ Add line</button></div>
       <div v-for="(item, index) in items" :key="index" class="inline-fields" style="margin-bottom:12px">
-        <div class="field"><label>Service</label><select v-model.number="item.service_id" class="select"><option value="">Choose service</option><option v-for="service in services" :key="service.id" :value="service.id">{{ service.name }} — {{ money(service.price) }}/{{ service.unit }}</option></select></div>
-        <div class="field" style="max-width:110px"><label>Quantity</label><input v-model.number="item.quantity" class="input" type="number" min="0.01" step="0.01"></div>
+        <div class="field"><label>Service</label><select v-model.number="item.service_id" class="select"><option value="">Choose service</option><option v-for="service in services" :key="service.id" :value="service.id">
+  {{ service.name }} — {{ service.description || 'No description' }} — {{ money(service.price) }}/{{ service.unit }}
+</option></select></div>
+        <div class="field" style="max-width:110px"><label>Quantity</label><input v-model.number="item.quantity" class="input" type="number" min="1" step="1"></div>
         <button type="button" class="button button-danger button-small" style="margin-bottom:1px" :disabled="items.length === 1" @click="removeItem(index)">×</button>
       </div>
       <div class="field" style="margin-top:18px"><label>Order notes (optional)</label><textarea v-model="notes" class="textarea" placeholder="Special instructions, stain notes, or customer requests"></textarea></div>

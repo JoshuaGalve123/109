@@ -47,7 +47,7 @@ router.get('/settings', (_req, res) => {
 });
 
 router.patch('/settings', requireAdmin, (req, res) => {
-  const allowed = ['business_name', 'currency'];
+  const allowed = ['business_name'];
   const update = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   for (const key of allowed) {
     if (req.body[key] !== undefined) {
