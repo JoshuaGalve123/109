@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Environment files and secrets
+!.env.example
+client_secret*.json
+*oauth*credential*.json
+*oauth*client*.json
+google-oauth*.json
+
+# Nuxt generated files
+frontend/.nuxt/
+frontend/.output/
+frontend/.data/
+frontend/dist/
+
+# SQLite database files and write-ahead log files
+backend/data/
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Logs, coverage, and temporary output
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+coverage/
+.tmp/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+!.vscode/extensions.json
+config.bat
